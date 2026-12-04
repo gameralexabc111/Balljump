@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Ball Jump</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0b1026; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    touch-action: none;
+  }
+  #game-wrap {
+    position: relative; width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 0%, #243b7a 0%, #0b1026 70%);
+  }
+  canvas {
+    display: block; width: 100%; height: 100%;
+    max-width: 520px; max-height: 100vh;
+    background: linear-gradient(#101a3d, #070b1c);
+    box-shadow: 0 0 60px rgba(80, 130, 255, .25);
+  }
+  #hud {
+    position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+    width: min(92vw, 480px); display: flex; justify-content: space-between;
+    color: #fff; font-weight: 700; letter-spacing: .5px;
+    text-shadow: 0 2px 8px rgba(0,0,0,.6); pointer-events: none;
+  }
+  #score { font-size: 22px; }
+  #best { font-size: 14px; opacity: .75; }
+  #overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(5, 8, 20, .78); backdrop-filter: blur(6px);
+    color: #fff; text-align: center; padding: 24px;
+  }
+  #overlay.hidden { display: none; }
+  #overlay h1 { font-size: clamp(30px, 8vw, 48px); letter-spacing: 1px; }
+  #overlay p { max-width: 340px; line-height: 1.5; opacity: .85; font-size: 15px; }
+  #overlay button {
+    margin-top: 8px; padding: 14px 34px; border: 0; border-radius: 999px;
+    background: linear-gradient(135deg, #5ee7ff, #4f7dff);
+    color: #06102a; font-size: 17px; font-weight: 800; cursor: pointer;
+    box-shadow: 0 8px 24px rgba(79, 125, 255, .45);
+  }
+  #overlay button:active { transform: scale(.97); }
+  .hint { font-size: 13px; opacity: .6; }
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div id="score">0</div>
+    <div id="best">Best: 0</div>
+  </div>
+  <div id="overlay">
+    <h1>Ball Jump</h1>
+    <p>Hüpfe mit dem Ball so hoch wie möglich. Bewege dich mit den Pfeiltasten oder A/D. Auf dem Handy: Bildschirm links/rechts berühren.</p>
+    <button id="startBtn">Spiel starten</button>
+    <div class="hint">Nicht fallen lassen!</div>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+
+  let W = 0, H = 0, DPR = 1;
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = rect.width; H = rect.height;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  const GRAVITY = 0.42;
+  const JUMP = -11.8;
+  const MOVE_ACCEL = 0.55;
+  const MAX_SPEED = 7.2;
+  const FRICTION = 0.90;
+
+  const ball = {
+    x: 0, y: 0, r: 18,
+    vx: 0, vy: 0,
+    squash: 0
+  };
+
+  let platforms = [];
+  let particles = [];
+  let stars = [];
+  let cameraY = 0;
+  let score = 0;
+  let best = Number(localStorage.getItem('ballJumpBest') || 0);
+  let playing = false;
+  let gameOver = false;
+  let platformCounter = 0;
+  let keys = { left: false, right: false };
+  let touchDir = 0;
+  let lastTime = 0;
+  let accumulator = 0;
+
+  bestEl.textContent = 'Best: ' + best;
+
+  function randomPlatform(x, y) {
+    const w = 62 + Math.random() * 34;
+    return {
+      x, y, w, h: 13,
+      baseX: x,
+      speed: Math.random() < 0.22 ? (Math.random() < 0.5 ? -1 : 1) * (0.7 + Math.random() * 0.9) : 0,
+      phase: Math.random() * Math.PI * 2,
+      moving: false,
+      broken: false,
+      color: ['#6ee7ff', '#8bffb0', '#ffd166', '#ff8fab'][Math.floor(Math.random() * 4)]
+    };
+  }
+
+  function reset() {
+    ball.x = W / 2;
+    ball.y = H - 120;
+    ball.vx = 0; ball.vy = JUMP;
+    ball.squash = 0;
+    cameraY = 0;
+    score = 0;
+    scoreEl.textContent = '0';
+    platforms = [];
+    particles = [];
+    gameOver = false;
+    platformCounter = 0;
+
+    // ground
+    platforms.push({ x: 0, y: H - 40, w: W, h: 40, baseX: 0, speed: 0, phase: 0, moving: false, broken: false, color: '#4f7dff', ground: true });
+    // starting platform
+    platforms.push(randomPlatform(W / 2 - 45, H - 95));
+    for (let i = 0; i < 10; i++) {
+      platforms.push(randomPlatform(
+        10 + Math.random() * (W - 90),
+        H - 180 - i * 78
+      ));
+    }
+    // ensure first jump is reachable
+    platforms[1].x = W / 2 - platforms[1].w / 2;
+    platforms[2].x = W / 2 - platforms[2].w / 2;
+    platforms[2].y = H - 190;
+
+    stars = [];
+    for (let i = 0; i < 70; i++) {
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 1.6 + 0.3,
+        a: Math.random() * 0.7 + 0.2
+      });
+    }
+  }
+
+  function startGame() {
+    reset();
+    playing = true;
+    overlay.classList.add('hidden');
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function spawnPlatformAbove(topY) {
+    const margin = 12;
+    const x = margin + Math.random() * (W - margin * 2 - 90);
+    const p = randomPlatform(x, topY - (70 + Math.random() * 45));
+    p.moving = Math.random() < 0.18;
+    p.speed = p.moving ? (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random()) : 0;
+    platforms.push(p);
+  }
+
+  function update(dt) {
+    if (!playing) return;
+
+    // horizontal input
+    let dir = 0;
+    if (keys.left) dir -= 1;
+    if (keys.right) dir += 1;
+    if (touchDir) dir = touchDir;
+
+    ball.vx += dir * MOVE_ACCEL;
+    ball.vx *= Math.pow(FRICTION, dt * 60);
+    ball.vx = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, ball.vx));
+
+    // wrap around edges
+    if (ball.x < -ball.r) ball.x = W + ball.r;
+    if (ball.x > W + ball.r) ball.x = -ball.r;
+
+    // physics
+    ball.vy += GRAVITY * dt * 60;
+    ball.x += ball.vx * dt * 60;
+    ball.y += ball.vy * dt * 60;
+    ball.squash *= Math.pow(0.82, dt * 60);
+
+    // platform collision only while falling
+    if (ball.vy > 0) {
+      for (const p of platforms) {
+        if (p.broken) continue;
+        const prevBottom = ball.y - ball.vy * dt * 60;
+        const bottom = ball.y + ball.r;
+        if (
+          prevBottom <= p.y + 4 &&
+          bottom >= p.y &&
+          ball.x + ball.r * 0.65 > p.x &&
+          ball.x - ball.r * 0.65 < p.x + p.w
+        ) {
+          ball.y = p.y - ball.r;
+          ball.vy = JUMP;
+          ball.squash = 1;
+          if (!p.ground) {
+            score += 10;
+            scoreEl.textContent = score;
+            for (let i = 0; i < 10; i++) {
+              particles.push({
+                x: ball.x, y: p.y,
+                vx: (Math.random() - 0.5) * 4,
+                vy: -Math.random() * 3,
+                life: 1, color: p.color, r: 2 + Math.random() * 2
+              });
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // camera follows upward movement
+    const targetCamera = Math.max(0, ball.y - H * 0.45);
+    if (targetCamera < cameraY) {
+      cameraY += (targetCamera - cameraY) * Math.min(1, dt * 8);
+    }
+
+    // recycle platforms / spawn new ones
+    const topPlatformY = Math.min(...platforms.map(p => p.y));
+    while (topPlatformY > -100 && platforms.length < 30) {
+      spawnPlatformAbove(Math.min(...platforms.map(p => p.y)));
+    }
+    platforms = platforms.filter(p => p.y < cameraY + H + 200);
+
+    // moving platforms
+    for (const p of platforms) {
+      if (p.moving) {
+        p.x += p.speed * dt * 60;
+        if (p.x < 8 || p.x + p.w > W - 8) {
+          p.speed *= -1;
+          p.x = Math.max(8, Math.min(W - 8 - p.w, p.x));
+        }
+      }
+    }
+
+    // particles
+    for (const pt of particles) {
+      pt.x += pt.vx * dt * 60;
+      pt.y += pt.vy * dt * 60;
+      pt.vy += 0.12 * dt * 60;
+      pt.life -= dt * 1.8;
+    }
+    particles = particles.filter(p => p.life > 0);
+
+    // update best score
+    if (score > best) {
+      best = score;
+      bestEl.textContent = 'Best: ' + best;
+      localStorage.setItem('ballJumpBest', best);
+    }
+
+    // fall = game over
+    if (ball.y - cameraY > H + 80) {
+      endGame();
+    }
+  }
+
+  function endGame() {
+    playing = false;
+    gameOver = true;
+    overlay.classList.remove('hidden');
+    overlay.querySelector('h1').textContent = 'Game Over';
+    overlay.querySelector('p').textContent = 'Dein Ball ist gefallen. Punktestand: ' + score;
+    startBtn.textContent = 'Nochmal spielen';
+  }
+
+  function drawBackground() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#16265c');
+    grad.addColorStop(0.55, '#0c1538');
+    grad.addColorStop(1, '#060a18');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // parallax stars
+    for (const s of stars) {
+      const y = ((s.y - cameraY * 0.15) % H + H) % H;
+      ctx.globalAlpha = s.a;
+      ctx.fillStyle = '#cfe4ff';
+      ctx.beginPath();
+      ctx.arc(s.x, y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPlatforms() {
+    for (const p of platforms) {
+      const y = p.y - cameraY;
+      if (y < -60 || y > H + 60) continue;
+      ctx.save();
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 12;
+      const r = 7;
+      ctx.fillStyle = p.ground ? '#3a5bd9' : p.color;
+      roundRect(ctx, p.x, y, p.w, p.h, r);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      // highlight
+      ctx.fillStyle = 'rgba(255,255,255,.32)';
+      roundRect(ctx, p.x + 5, y + 3, p.w - 10, 3, 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function drawBall() {
+    const y = ball.y - cameraY;
+    const squashX = 1 + ball.squash * 0.18;
+    const squashY = 1 - ball.squash * 0.18;
+
+    ctx.save();
+    ctx.translate(ball.x, y);
+    ctx.scale(squashX, squashY);
+
+    // glow
+    ctx.shadowColor = '#5ee7ff';
+    ctx.shadowBlur = 24;
+    const grad = ctx.createRadialGradient(-6, -8, 2, 0, 0, ball.r);
+    grad.addColorStop(0, '#d8fbff');
+    grad.addColorStop(0.35, '#7be7ff');
+    grad.addColorStop(1, '#2f7df6');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, ball.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // eyes
+    const look = Math.max(-1, Math.min(1, ball.vx / MAX_SPEED));
+    ctx.fillStyle = '#07112e';
+    ctx.beginPath();
+    ctx.ellipse(-6 + look * 2, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(6 + look * 2, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // smile
+    ctx.strokeStyle = '#07112e';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 2, 5, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - cameraY, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+    drawBackground();
+    drawPlatforms();
+    drawParticles();
+    drawBall();
+  }
+
+  function loop(now) {
+    if (!playing) return;
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Controls
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+    if (e.key === ' ' && !playing) startGame();
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+  });
+
+  function handlePointer(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+    touchDir = x < rect.width / 2 ? -1 : 1;
+  }
+  canvas.addEventListener('pointerdown', handlePointer);
+  canvas.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') handlePointer(e); });
+  canvas.addEventListener('pointerup', () => touchDir = 0);
+  canvas.addEventListener('pointercancel', () => touchDir = 0);
+
+  startBtn.addEventListener('click', startGame);
+
+  // initial idle screen
+  reset();
+  render();
+})();
+</script>
+</body>
+</html>
