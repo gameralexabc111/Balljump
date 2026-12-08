@@ -6,12 +6,12 @@
 <title>Ball Jump</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
-  html, body { width:100%; height:100%; overflow:hidden; background:#0b1026; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; touch-action:none; -webkit-user-select:none; user-select:none; }
-  #wrap { position:relative; width:100vw; height:100vh; height:100dvh; display:flex; justify-content:center; background:#0b1026; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#0b1a10; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; touch-action:none; -webkit-user-select:none; user-select:none; }
+  #wrap { position:relative; width:100vw; height:100vh; height:100dvh; display:flex; justify-content:center; background:#0b1a10; }
   canvas { display:block; width:100%; height:100%; max-width:520px; }
-  #hud { position:absolute; top:14px; left:50%; transform:translateX(-50%); width:min(92vw,480px); display:flex; justify-content:space-between; color:#fff; font-weight:700; text-shadow:0 2px 8px rgba(0,0,0,.6); pointer-events:none; }
-  #score { font-size:22px; } #best { font-size:14px; opacity:.75; align-self:center; }
-  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(5,8,20,.82); color:#fff; text-align:center; padding:24px; }
+  #hud { position:absolute; top:14px; left:50%; transform:translateX(-50%); width:min(92vw,480px); display:flex; justify-content:space-between; color:#fff; font-weight:700; text-shadow:0 2px 8px rgba(0,0,0,.8); pointer-events:none; }
+  #score { font-size:22px; } #best { font-size:14px; opacity:.9; align-self:center; }
+  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(4,12,6,.85); color:#fff; text-align:center; padding:24px; }
   #overlay.hidden { display:none; }
   #overlay h1 { font-size:clamp(30px,8vw,48px); }
   #overlay p { max-width:360px; line-height:1.5; opacity:.88; font-size:15px; }
@@ -23,21 +23,28 @@
 <body>
 <div id="wrap">
   <canvas id="game"></canvas>
-  <div id="hud"><div id="score">0</div><div id="best">Best: 0</div></div>
+  <div id="hud"><div id="score">0</div><div id="best">Rekord: 0</div></div>
   <div id="toast"></div>
   <div id="overlay">
     <h1>Ball Jump</h1>
     <p>Steuerung: Pfeiltasten oder A/D. Am Handy: linke/rechte Bildschirmhälfte berühren. Fällst du unten raus, startet das Spiel neu.</p>
     <ul>
+      <li>❄️ Schneeflocken werfen dich nach unten</li>
+      <li>🧢 Wintermütze: schützt vor 2 Schneeflocken</li>
       <li>🚀 Rakete: riesiger Sprung nach oben</li>
-      <li>⭐ Stern: kurze Zeit höher springen, Ball leuchtet</li>
-      <li>🎁 Box: ändert die Form deines Balls</li>
+      <li>⭐ Stern: höher springen, Flocken schmelzen</li>
+      <li>🎁 Box: ändert die Form des Balls</li>
     </ul>
     <button id="startBtn">Spiel starten</button>
   </div>
 </div>
 <script>
 (() => {
+  // Globaler Rekord: URL deiner Firebase Realtime Database eintragen, z. B.
+  // 'https://DEIN-PROJEKT-default-rtdb.europe-west1.firebasedatabase.app/highscore.json'
+  // Leer lassen = Rekord wird nur lokal im Browser gespeichert.
+  const HIGHSCORE_URL = '';
+
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   const scoreEl = document.getElementById('score');
@@ -59,25 +66,49 @@
 
   const GRAVITY = 0.42, JUMP = -11.8, ACCEL = 0.6, MAXV = 7.2, FRICTION = 0.9;
   const ROCKET_TIME = 1.3, ROCKET_SPEED = -17, STAR_TIME = 8, STAR_JUMP = 1.3;
-  const COLORS = ['#6ee7ff', '#8bffb0', '#ffd166', '#ff8fab'];
+  const KNOCK_VY = 11, KNOCK_TIME = 0.35, HAT_CHARGES = 2;
+  const COLORS = ['#ffd166', '#ff8fab', '#6ee7ff', '#ffffff'];
   const SHAPES = ['circle', 'triangle', 'square', 'star'];
   const SHAPE_NAMES = { circle: 'Kreis', triangle: 'Dreieck', square: 'Quadrat', star: 'Stern' };
+  const PITCH_LEN = 1500;
 
   const ball = { x: 0, y: 0, r: 18, vx: 0, vy: 0, squash: 0, shape: 'circle', rot: 0 };
-  let platforms = [], particles = [], stars = [];
+  let platforms = [], particles = [], flakes = [];
   let cameraY = 0, startY = 0, maxHeight = 0, score = 0, best = 0, time = 0;
-  let rocketTime = 0, starTime = 0;
+  let rocketTime = 0, starTime = 0, hats = 0, stun = 0, invuln = 0, flakeTimer = 2;
   let playing = false, lastTime = 0, touchDir = 0, toastTimer = null;
+  let lastPush = 0, pushedBest = 0;
   const keys = { left: false, right: false };
 
   try { best = Number(localStorage.getItem('ballJumpBest') || 0); } catch (e) {}
-  bestEl.textContent = 'Best: ' + best;
+  pushedBest = best;
+  function updateBestLabel() { bestEl.textContent = 'Rekord: ' + best + (HIGHSCORE_URL ? '' : ' (lokal)'); }
+  updateBestLabel();
+
+  function fetchGlobalBest() {
+    if (!HIGHSCORE_URL) return;
+    fetch(HIGHSCORE_URL, { cache: 'no-store' })
+      .then(r => r.json())
+      .then(v => { if (typeof v === 'number' && v > best) { best = v; pushedBest = v; updateBestLabel(); } })
+      .catch(() => {});
+  }
+  function pushGlobalBest(force) {
+    if (!HIGHSCORE_URL || best <= pushedBest) return;
+    const now = Date.now();
+    if (!force && now - lastPush < 3000) return;
+    lastPush = now;
+    pushedBest = best;
+    fetch(HIGHSCORE_URL, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(best) }).catch(() => {});
+  }
+  fetchGlobalBest();
+  setInterval(fetchGlobalBest, 30000);
 
   function pickItem() {
     const r = Math.random();
-    if (r < 0.05) return 'rocket';
-    if (r < 0.10) return 'star';
-    if (r < 0.16) return 'box';
+    if (r < 0.04) return 'rocket';
+    if (r < 0.08) return 'star';
+    if (r < 0.13) return 'box';
+    if (r < 0.19) return 'hat';
     return null;
   }
 
@@ -107,17 +138,15 @@
     ball.x = W / 2; ball.y = H - 120; ball.vx = 0; ball.vy = JUMP; ball.squash = 0;
     ball.shape = 'circle'; ball.rot = 0;
     startY = ball.y; cameraY = 0; maxHeight = 0; score = 0;
-    rocketTime = 0; starTime = 0;
+    rocketTime = 0; starTime = 0; hats = 0; stun = 0; invuln = 0; flakeTimer = 2;
     scoreEl.textContent = '0';
-    particles = [];
-    platforms = [{ x: 0, y: H - 40, w: W, h: 40, ground: true, color: '#3a5bd9', speed: 0, moving: false, item: null }];
+    particles = []; flakes = [];
+    platforms = [{ x: 0, y: H - 40, w: W, h: 40, ground: true, color: '#e8f5e9', speed: 0, moving: false, item: null }];
     let y = H - 150;
     while (y > -H) {
       platforms.push(makePlatform(y, y < H - 260));
       y -= 60 + Math.random() * 45;
     }
-    stars = [];
-    for (let i = 0; i < 70; i++) stars.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.5 + 0.3, a: Math.random() * 0.7 + 0.2 });
   }
 
   function showToast(text) {
@@ -130,8 +159,9 @@
   function saveBest() {
     if (score > best) {
       best = score;
-      bestEl.textContent = 'Best: ' + best;
+      updateBestLabel();
       try { localStorage.setItem('ballJumpBest', best); } catch (e) {}
+      pushGlobalBest(false);
     }
   }
 
@@ -143,19 +173,41 @@
     it.taken = true;
     const ix = p.x + it.ox, iy = p.y - 28;
     if (it.type === 'rocket') {
-      rocketTime = ROCKET_TIME;
-      ball.vy = ROCKET_SPEED;
-      burst(ix, iy, '#ff9a3c', 18);
-      showToast('🚀 Rakete!');
+      rocketTime = ROCKET_TIME; ball.vy = ROCKET_SPEED;
+      burst(ix, iy, '#ff9a3c', 18); showToast('🚀 Rakete!');
     } else if (it.type === 'star') {
       starTime = STAR_TIME;
-      burst(ix, iy, '#ffe45e', 18);
-      showToast('⭐ Super-Sprünge!');
+      burst(ix, iy, '#ffe45e', 18); showToast('⭐ Super-Sprünge!');
+    } else if (it.type === 'hat') {
+      hats = HAT_CHARGES;
+      burst(ix, iy, '#ff4d5e', 18); showToast('🧢 Wintermütze: Schutz x' + hats);
     } else {
       const others = SHAPES.filter(s => s !== ball.shape);
       ball.shape = others[Math.floor(Math.random() * others.length)];
-      burst(ix, iy, '#c58cff', 18);
-      showToast('🎁 Neue Form: ' + SHAPE_NAMES[ball.shape]);
+      burst(ix, iy, '#c58cff', 18); showToast('🎁 Neue Form: ' + SHAPE_NAMES[ball.shape]);
+    }
+  }
+
+  function spawnFlake() {
+    const speedBoost = Math.min(1.6, score / 1200);
+    flakes.push({
+      x: 14 + Math.random() * (W - 28), y: cameraY - 30,
+      vy: 2 + Math.random() * 1.6 + speedBoost,
+      r: 10 + Math.random() * 5, ph: Math.random() * 6.28, rot: Math.random() * 6.28
+    });
+  }
+
+  function hitByFlake(f) {
+    f.dead = true;
+    burst(f.x, f.y, '#dff6ff', 12, 3);
+    if (hats > 0) {
+      hats--;
+      invuln = 0.8;
+      showToast(hats > 0 ? '🧢 Mütze schützt! Noch ' + hats : '🧢 Mütze verloren!');
+    } else {
+      stun = KNOCK_TIME; invuln = 1.2;
+      ball.vy = KNOCK_VY; ball.vx += (Math.random() < 0.5 ? -1 : 1) * 3;
+      showToast('❄️ Getroffen!');
     }
   }
 
@@ -168,12 +220,13 @@
     ball.vx += dir * ACCEL * k;
     ball.vx *= Math.pow(FRICTION, k);
     ball.vx = Math.max(-MAXV, Math.min(MAXV, ball.vx));
+    if (stun > 0) stun -= dt;
+    if (invuln > 0) invuln -= dt;
 
     const rocket = rocketTime > 0;
     if (rocket) {
       rocketTime -= dt;
       ball.vy += (ROCKET_SPEED - ball.vy) * Math.min(1, 0.3 * k);
-      // Feuer
       for (let i = 0; i < 3; i++) {
         particles.push({ x: ball.x + (Math.random() - .5) * 12, y: ball.y + ball.r * 0.8, vx: (Math.random() - .5) * 1.5, vy: 2 + Math.random() * 3, life: 0.8, color: Math.random() < .5 ? '#ff7a1a' : '#ffd84a', r: 3 + Math.random() * 4, g: 0 });
       }
@@ -194,7 +247,7 @@
     if (ball.x < -ball.r) ball.x = W + ball.r;
     if (ball.x > W + ball.r) ball.x = -ball.r;
 
-    if (!rocket && ball.vy > 0) {
+    if (!rocket && stun <= 0 && ball.vy > 0) {
       const bottom = ball.y + ball.r;
       for (const p of platforms) {
         if (prevBottom <= p.y + 4 && bottom >= p.y &&
@@ -208,7 +261,6 @@
       }
     }
 
-    // Items einsammeln
     for (const p of platforms) {
       const it = p.item;
       if (!it || it.taken) continue;
@@ -221,6 +273,26 @@
 
     const h = Math.floor((startY - ball.y) / 10);
     if (h > maxHeight) { maxHeight = h; score = h; scoreEl.textContent = score; saveBest(); }
+
+    // Schneeflocken
+    if (score > 40) {
+      flakeTimer -= dt;
+      if (flakeTimer <= 0) {
+        spawnFlake();
+        if (score > 600 && Math.random() < 0.4) spawnFlake();
+        flakeTimer = Math.max(0.55, 2.2 - score / 700) * (0.7 + Math.random() * 0.6);
+      }
+    }
+    for (const f of flakes) {
+      f.y += f.vy * k;
+      f.x += Math.sin(time * 2 + f.ph) * 0.6 * k;
+      f.rot += 0.03 * k;
+      if (!f.dead && invuln <= 0 && Math.hypot(ball.x - f.x, ball.y - f.y) < f.r + ball.r * 0.8) {
+        if (rocket || starTime > 0) { f.dead = true; burst(f.x, f.y, '#dff6ff', 10, 3); }
+        else hitByFlake(f);
+      }
+    }
+    flakes = flakes.filter(f => !f.dead && f.y < cameraY + H + 60);
 
     let t = topY();
     const difficulty = Math.min(score / 1500, 1);
@@ -242,6 +314,7 @@
 
     if (ball.y - cameraY > H + 60) {
       saveBest();
+      pushGlobalBest(true);
       reset();
       showToast('Neustart!');
     }
@@ -270,9 +343,8 @@
 
   function shapePath(shape, r) {
     ctx.beginPath();
-    if (shape === 'circle') {
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-    } else if (shape === 'triangle') {
+    if (shape === 'circle') ctx.arc(0, 0, r, 0, Math.PI * 2);
+    else if (shape === 'triangle') {
       const R = r * 1.25;
       for (let i = 0; i < 3; i++) {
         const a = -Math.PI / 2 + i * Math.PI * 2 / 3;
@@ -280,12 +352,34 @@
         i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       }
       ctx.closePath();
-    } else if (shape === 'square') {
-      const s = r * 1.7;
-      ctx.rect(-s / 2, -s / 2, s, s);
-    } else {
-      starPath(r * 1.3, 0.5);
+    } else if (shape === 'square') { const s = r * 1.7; ctx.rect(-s / 2, -s / 2, s, s); }
+    else starPath(r * 1.3, 0.5);
+  }
+
+  function drawHat(x, y, s) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.fillStyle = '#e53935';
+    ctx.beginPath(); ctx.moveTo(-13, 0); ctx.quadraticCurveTo(-12, -17, 0, -17); ctx.quadraticCurveTo(12, -17, 13, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    rr(-15, -2, 30, 7, 3.5); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -19, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFlake(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y - cameraY);
+    ctx.rotate(f.rot);
+    ctx.shadowColor = '#bfefff'; ctx.shadowBlur = 10;
+    ctx.strokeStyle = '#f2fbff'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    for (let i = 0; i < 6; i++) {
+      ctx.rotate(Math.PI / 3);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -f.r); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -f.r * 0.55); ctx.lineTo(f.r * 0.3, -f.r * 0.8); ctx.moveTo(0, -f.r * 0.55); ctx.lineTo(-f.r * 0.3, -f.r * 0.8); ctx.stroke();
     }
+    ctx.restore();
   }
 
   function drawItem(p, it) {
@@ -293,7 +387,6 @@
     ctx.save();
     ctx.translate(x, y);
     if (it.type === 'rocket') {
-      ctx.rotate(Math.PI / 4 * 0);
       ctx.shadowColor = '#ff8a3c'; ctx.shadowBlur = 12;
       ctx.fillStyle = '#e9eef7';
       ctx.beginPath(); ctx.moveTo(0, -15); ctx.quadraticCurveTo(9, -4, 7, 10); ctx.lineTo(-7, 10); ctx.quadraticCurveTo(-9, -4, 0, -15); ctx.fill();
@@ -302,23 +395,21 @@
       ctx.beginPath(); ctx.moveTo(0, -15); ctx.quadraticCurveTo(5, -10, 6, -6); ctx.lineTo(-6, -6); ctx.quadraticCurveTo(-5, -10, 0, -15); ctx.fill();
       ctx.beginPath(); ctx.moveTo(-7, 3); ctx.lineTo(-13, 12); ctx.lineTo(-7, 10); ctx.fill();
       ctx.beginPath(); ctx.moveTo(7, 3); ctx.lineTo(13, 12); ctx.lineTo(7, 10); ctx.fill();
-      ctx.fillStyle = '#4fb4ff';
-      ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4fb4ff'; ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#ffb347';
       ctx.beginPath(); ctx.moveTo(-4, 10); ctx.lineTo(0, 17 + Math.random() * 3); ctx.lineTo(4, 10); ctx.fill();
     } else if (it.type === 'star') {
       ctx.rotate(Math.sin(time * 3) * 0.2);
       ctx.shadowColor = '#ffe45e'; ctx.shadowBlur = 16;
-      ctx.fillStyle = '#ffe45e';
-      starPath(16, 0.5); ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#ffe45e'; starPath(16, 0.5); ctx.fill();
+      ctx.shadowBlur = 0; ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 1.5; ctx.stroke();
+    } else if (it.type === 'hat') {
+      ctx.shadowColor = '#ff4d5e'; ctx.shadowBlur = 12;
+      drawHat(0, 8, 1.1);
     } else {
       ctx.shadowColor = '#c58cff'; ctx.shadowBlur = 14;
-      ctx.fillStyle = '#a45bff';
-      rr(-13, -13, 26, 26, 6); ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#e4cbff'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#a45bff'; rr(-13, -13, 26, 26, 6); ctx.fill();
+      ctx.shadowBlur = 0; ctx.strokeStyle = '#e4cbff'; ctx.lineWidth = 2; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('?', 0, 1);
     }
@@ -329,6 +420,7 @@
     const sx = ball.x, sy = ball.y - cameraY;
     const glowing = starTime > 0 && (starTime > 1.5 || Math.floor(time * 10) % 2 === 0);
     const hue = (time * 300) % 360;
+    if (invuln > 0 && !glowing && Math.floor(time * 20) % 2 === 0 && rocketTime <= 0) ctx.globalAlpha = 0.5;
 
     if (rocketTime > 0) {
       ctx.save();
@@ -380,31 +472,77 @@
     ctx.ellipse(6 + look, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#07112e'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(0, 2, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    ctx.beginPath();
+    if (stun > 0) ctx.arc(0, 8, 5, 1.15 * Math.PI, 1.85 * Math.PI);
+    else ctx.arc(0, 2, 5, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    if (hats > 0) {
+      const topOff = { circle: 0.8, square: 0.85, triangle: 1.0, star: 1.15 }[ball.shape] * ball.r;
+      drawHat(0, -topOff + 4, 1);
+    }
     ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
-  function drawTimers() {
+  function drawPitch() {
+    const L = PITCH_LEN;
+    const cam = cameraY * 0.5;
+    const m = ((cam % L) + L) % L;
+    ctx.fillStyle = '#1f6b2c';
+    ctx.fillRect(0, 0, W, H);
+    const band = 75;
+    ctx.fillStyle = '#257a34';
+    const startBand = Math.floor((cam - 0) / band) - 1;
+    for (let i = startBand; i < startBand + H / band + 3; i++) {
+      if (((i % 2) + 2) % 2 === 0) ctx.fillRect(0, i * band - cam, W, band);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    ctx.lineWidth = 3;
+    const pw = W * 0.64, px = (W - pw) / 2;
+    const gw = W * 0.32, gx = (W - gw) / 2;
+    for (let pass = -1; pass <= 1; pass++) {
+      const base = pass * L - m;
+      if (base > H + 10 || base + L < -10) continue;
+      const yBottom = base + L;
+      // Seitenlinien
+      ctx.beginPath(); ctx.moveTo(10, base); ctx.lineTo(10, yBottom); ctx.moveTo(W - 10, base); ctx.lineTo(W - 10, yBottom); ctx.stroke();
+      // Torlinien
+      ctx.beginPath(); ctx.moveTo(10, base); ctx.lineTo(W - 10, base); ctx.stroke();
+      // Mittellinie + Kreis
+      const mid = base + L / 2;
+      ctx.beginPath(); ctx.moveTo(10, mid); ctx.lineTo(W - 10, mid); ctx.stroke();
+      ctx.beginPath(); ctx.arc(W / 2, mid, 80, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.7)';
+      ctx.beginPath(); ctx.arc(W / 2, mid, 5, 0, Math.PI * 2); ctx.fill();
+      // Strafräume (oben nach unten gespiegelt)
+      for (const dirn of [1, -1]) {
+        const y0 = dirn === 1 ? base : yBottom;
+        ctx.beginPath(); ctx.rect(px, dirn === 1 ? y0 : y0 - 180, pw, 180); ctx.stroke();
+        ctx.beginPath(); ctx.rect(gx, dirn === 1 ? y0 : y0 - 70, gw, 70); ctx.stroke();
+        ctx.beginPath(); ctx.arc(W / 2, y0 + dirn * 125, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        if (dirn === 1) ctx.arc(W / 2, y0 + 125, 70, 0.22 * Math.PI, 0.78 * Math.PI);
+        else ctx.arc(W / 2, y0 - 125, 70, 1.22 * Math.PI, 1.78 * Math.PI);
+        ctx.stroke();
+      }
+    }
+    const v = ctx.createLinearGradient(0, 0, 0, H);
+    v.addColorStop(0, 'rgba(0,10,20,.45)'); v.addColorStop(.5, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.35)');
+    ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawHud() {
     if (starTime > 0) {
       const w = Math.min(160, W * 0.4), x = (W - w) / 2, y = 48;
-      ctx.fillStyle = 'rgba(255,255,255,.18)'; rr(x, y, w, 8, 4); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.25)'; rr(x, y, w, 8, 4); ctx.fill();
       ctx.fillStyle = '#ffe45e'; rr(x, y, w * Math.max(0, starTime / STAR_TIME), 8, 4); ctx.fill();
     }
+    for (let i = 0; i < hats; i++) drawHat(W / 2 + (i - (hats - 1) / 2) * 34, 76, 0.9);
   }
 
   function render() {
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#16265c'); g.addColorStop(.55, '#0c1538'); g.addColorStop(1, '#060a18');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.fillStyle = '#cfe4ff';
-    for (const s of stars) {
-      const y = (((s.y - cameraY * 0.15) % H) + H) % H;
-      ctx.globalAlpha = s.a;
-      ctx.beginPath(); ctx.arc(s.x, y, s.r, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
+    drawPitch();
 
     for (const p of platforms) {
       const y = p.y - cameraY;
@@ -414,7 +552,7 @@
       ctx.fillStyle = p.color;
       rr(p.x, y, p.w, p.h, 7); ctx.fill();
       ctx.shadowBlur = 0;
-      if (!p.ground) { ctx.fillStyle = 'rgba(255,255,255,.3)'; rr(p.x + 5, y + 3, p.w - 10, 3, 2); ctx.fill(); }
+      if (!p.ground) { ctx.fillStyle = 'rgba(0,0,0,.18)'; rr(p.x + 5, y + 8, p.w - 10, 3, 2); ctx.fill(); }
       ctx.restore();
       if (p.item && !p.item.taken) drawItem(p, p.item);
     }
@@ -426,8 +564,9 @@
     }
     ctx.globalAlpha = 1;
 
+    for (const f of flakes) drawFlake(f);
     drawBall();
-    drawTimers();
+    drawHud();
   }
 
   function loop(now) {
@@ -462,6 +601,7 @@
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => canvas.addEventListener(ev, () => touchDir = 0));
   document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
   document.getElementById('startBtn').addEventListener('click', start);
+  window.addEventListener('pagehide', () => pushGlobalBest(true));
 
   reset();
   requestAnimationFrame(t => { lastTime = t; loop(t); });
