@@ -11,12 +11,13 @@
   canvas { display:block; width:100%; height:100%; max-width:520px; }
   #hud { position:absolute; top:14px; left:50%; transform:translateX(-50%); width:min(92vw,480px); display:flex; justify-content:space-between; color:#fff; font-weight:700; text-shadow:0 2px 8px rgba(0,0,0,.6); pointer-events:none; }
   #score { font-size:22px; } #best { font-size:14px; opacity:.75; align-self:center; }
-  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(5,8,20,.78); color:#fff; text-align:center; padding:24px; }
+  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(5,8,20,.82); color:#fff; text-align:center; padding:24px; }
   #overlay.hidden { display:none; }
   #overlay h1 { font-size:clamp(30px,8vw,48px); }
-  #overlay p { max-width:340px; line-height:1.5; opacity:.85; font-size:15px; }
+  #overlay p { max-width:360px; line-height:1.5; opacity:.88; font-size:15px; }
+  #overlay ul { list-style:none; text-align:left; font-size:15px; line-height:1.8; }
   #overlay button { margin-top:8px; padding:14px 34px; border:0; border-radius:999px; background:linear-gradient(135deg,#5ee7ff,#4f7dff); color:#06102a; font-size:17px; font-weight:800; cursor:pointer; }
-  #toast { position:absolute; top:22%; left:50%; transform:translateX(-50%); color:#fff; font-weight:800; font-size:20px; opacity:0; transition:opacity .4s; pointer-events:none; text-shadow:0 2px 10px #000; }
+  #toast { position:absolute; top:20%; left:50%; transform:translateX(-50%); color:#fff; font-weight:800; font-size:22px; opacity:0; transition:opacity .35s; pointer-events:none; text-shadow:0 2px 10px #000; white-space:nowrap; }
 </style>
 </head>
 <body>
@@ -26,7 +27,12 @@
   <div id="toast"></div>
   <div id="overlay">
     <h1>Ball Jump</h1>
-    <p>Springe so hoch du kannst. Steuerung: Pfeiltasten oder A/D. Am Handy: linke/rechte Bildschirmhälfte berühren. Fällst du nach unten raus, startet das Spiel sofort neu.</p>
+    <p>Steuerung: Pfeiltasten oder A/D. Am Handy: linke/rechte Bildschirmhälfte berühren. Fällst du unten raus, startet das Spiel neu.</p>
+    <ul>
+      <li>🚀 Rakete: riesiger Sprung nach oben</li>
+      <li>⭐ Stern: kurze Zeit höher springen, Ball leuchtet</li>
+      <li>🎁 Box: ändert die Form deines Balls</li>
+    </ul>
     <button id="startBtn">Spiel starten</button>
   </div>
 </div>
@@ -52,25 +58,43 @@
   window.addEventListener('resize', resize);
 
   const GRAVITY = 0.42, JUMP = -11.8, ACCEL = 0.6, MAXV = 7.2, FRICTION = 0.9;
+  const ROCKET_TIME = 1.3, ROCKET_SPEED = -17, STAR_TIME = 8, STAR_JUMP = 1.3;
   const COLORS = ['#6ee7ff', '#8bffb0', '#ffd166', '#ff8fab'];
+  const SHAPES = ['circle', 'triangle', 'square', 'star'];
+  const SHAPE_NAMES = { circle: 'Kreis', triangle: 'Dreieck', square: 'Quadrat', star: 'Stern' };
 
-  const ball = { x: 0, y: 0, r: 18, vx: 0, vy: 0, squash: 0 };
+  const ball = { x: 0, y: 0, r: 18, vx: 0, vy: 0, squash: 0, shape: 'circle', rot: 0 };
   let platforms = [], particles = [], stars = [];
-  let cameraY = 0, startY = 0, maxHeight = 0, score = 0, best = 0;
-  let playing = false, lastTime = 0, touchDir = 0;
+  let cameraY = 0, startY = 0, maxHeight = 0, score = 0, best = 0, time = 0;
+  let rocketTime = 0, starTime = 0;
+  let playing = false, lastTime = 0, touchDir = 0, toastTimer = null;
   const keys = { left: false, right: false };
 
   try { best = Number(localStorage.getItem('ballJumpBest') || 0); } catch (e) {}
   bestEl.textContent = 'Best: ' + best;
 
-  function makePlatform(y) {
+  function pickItem() {
+    const r = Math.random();
+    if (r < 0.05) return 'rocket';
+    if (r < 0.10) return 'star';
+    if (r < 0.16) return 'box';
+    return null;
+  }
+
+  function makePlatform(y, allowItem = true) {
     const w = 64 + Math.random() * 30;
     const moving = score > 150 && Math.random() < 0.25;
-    return {
+    const p = {
       x: 8 + Math.random() * (W - w - 16), y, w, h: 13,
       moving, speed: moving ? (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 1.2) : 0,
-      color: COLORS[Math.floor(Math.random() * COLORS.length)]
+      color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      item: null
     };
+    if (allowItem) {
+      const type = pickItem();
+      if (type) p.item = { type, ox: w / 2, taken: false };
+    }
+    return p;
   }
 
   function topY() {
@@ -81,13 +105,15 @@
 
   function reset() {
     ball.x = W / 2; ball.y = H - 120; ball.vx = 0; ball.vy = JUMP; ball.squash = 0;
+    ball.shape = 'circle'; ball.rot = 0;
     startY = ball.y; cameraY = 0; maxHeight = 0; score = 0;
+    rocketTime = 0; starTime = 0;
     scoreEl.textContent = '0';
     particles = [];
-    platforms = [{ x: 0, y: H - 40, w: W, h: 40, ground: true, color: '#3a5bd9', speed: 0, moving: false }];
+    platforms = [{ x: 0, y: H - 40, w: W, h: 40, ground: true, color: '#3a5bd9', speed: 0, moving: false, item: null }];
     let y = H - 150;
     while (y > -H) {
-      platforms.push(makePlatform(y));
+      platforms.push(makePlatform(y, y < H - 260));
       y -= 60 + Math.random() * 45;
     }
     stars = [];
@@ -97,7 +123,8 @@
   function showToast(text) {
     toast.textContent = text;
     toast.style.opacity = 1;
-    setTimeout(() => toast.style.opacity = 0, 900);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.style.opacity = 0, 1000);
   }
 
   function saveBest() {
@@ -108,50 +135,96 @@
     }
   }
 
+  function burst(x, y, color, n, spread = 4) {
+    for (let i = 0; i < n; i++) particles.push({ x, y, vx: (Math.random() - .5) * spread * 2, vy: (Math.random() - .5) * spread * 2, life: 1, color, r: 2 + Math.random() * 3, g: 0.05 });
+  }
+
+  function collect(p, it) {
+    it.taken = true;
+    const ix = p.x + it.ox, iy = p.y - 28;
+    if (it.type === 'rocket') {
+      rocketTime = ROCKET_TIME;
+      ball.vy = ROCKET_SPEED;
+      burst(ix, iy, '#ff9a3c', 18);
+      showToast('🚀 Rakete!');
+    } else if (it.type === 'star') {
+      starTime = STAR_TIME;
+      burst(ix, iy, '#ffe45e', 18);
+      showToast('⭐ Super-Sprünge!');
+    } else {
+      const others = SHAPES.filter(s => s !== ball.shape);
+      ball.shape = others[Math.floor(Math.random() * others.length)];
+      burst(ix, iy, '#c58cff', 18);
+      showToast('🎁 Neue Form: ' + SHAPE_NAMES[ball.shape]);
+    }
+  }
+
   function update(dt) {
     const k = dt * 60;
+    time += dt;
     let dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
     if (touchDir) dir = touchDir;
 
     ball.vx += dir * ACCEL * k;
     ball.vx *= Math.pow(FRICTION, k);
     ball.vx = Math.max(-MAXV, Math.min(MAXV, ball.vx));
-    ball.vy += GRAVITY * k;
+
+    const rocket = rocketTime > 0;
+    if (rocket) {
+      rocketTime -= dt;
+      ball.vy += (ROCKET_SPEED - ball.vy) * Math.min(1, 0.3 * k);
+      // Feuer
+      for (let i = 0; i < 3; i++) {
+        particles.push({ x: ball.x + (Math.random() - .5) * 12, y: ball.y + ball.r * 0.8, vx: (Math.random() - .5) * 1.5, vy: 2 + Math.random() * 3, life: 0.8, color: Math.random() < .5 ? '#ff7a1a' : '#ffd84a', r: 3 + Math.random() * 4, g: 0 });
+      }
+    } else {
+      ball.vy += GRAVITY * k;
+    }
+    if (starTime > 0) {
+      starTime -= dt;
+      if (Math.random() < 0.5) particles.push({ x: ball.x + (Math.random() - .5) * 36, y: ball.y + (Math.random() - .5) * 36, vx: 0, vy: 0.3, life: 0.7, color: `hsl(${(time * 300) % 360},100%,70%)`, r: 2 + Math.random() * 2, g: 0 });
+    }
 
     const prevBottom = ball.y + ball.r;
     ball.x += ball.vx * k;
     ball.y += ball.vy * k;
     ball.squash *= Math.pow(0.82, k);
+    ball.rot += ball.vx * 0.03 * k;
 
     if (ball.x < -ball.r) ball.x = W + ball.r;
     if (ball.x > W + ball.r) ball.x = -ball.r;
 
-    if (ball.vy > 0) {
+    if (!rocket && ball.vy > 0) {
       const bottom = ball.y + ball.r;
       for (const p of platforms) {
         if (prevBottom <= p.y + 4 && bottom >= p.y &&
             ball.x + ball.r * 0.65 > p.x && ball.x - ball.r * 0.65 < p.x + p.w) {
           ball.y = p.y - ball.r;
-          ball.vy = JUMP;
+          ball.vy = JUMP * (starTime > 0 ? STAR_JUMP : 1);
           ball.squash = 1;
-          for (let i = 0; i < 8; i++) particles.push({ x: ball.x, y: p.y, vx: (Math.random() - .5) * 4, vy: -Math.random() * 3, life: 1, color: p.color, r: 2 + Math.random() * 2 });
+          for (let i = 0; i < 8; i++) particles.push({ x: ball.x, y: p.y, vx: (Math.random() - .5) * 4, vy: -Math.random() * 3, life: 1, color: p.color, r: 2 + Math.random() * 2, g: 0.12 });
           break;
         }
       }
     }
 
-    // Kamera folgt nach oben
+    // Items einsammeln
+    for (const p of platforms) {
+      const it = p.item;
+      if (!it || it.taken) continue;
+      const ix = p.x + it.ox, iy = p.y - 28 + Math.sin(time * 4 + p.x) * 3;
+      if (Math.hypot(ball.x - ix, ball.y - iy) < ball.r + 16) collect(p, it);
+    }
+
     const target = ball.y - H * 0.4;
     if (target < cameraY) cameraY = target;
 
-    // Score nach Höhe
     const h = Math.floor((startY - ball.y) / 10);
     if (h > maxHeight) { maxHeight = h; score = h; scoreEl.textContent = score; saveBest(); }
 
-    // Neue Plattformen oberhalb des Bildschirms erzeugen
     let t = topY();
     const difficulty = Math.min(score / 1500, 1);
-    while (t > cameraY - H * 0.5) {
+    while (t > cameraY - H * 0.6) {
       t -= 60 + Math.random() * (45 + difficulty * 40);
       platforms.push(makePlatform(t));
     }
@@ -164,10 +237,9 @@
       }
     }
 
-    for (const pt of particles) { pt.x += pt.vx * k; pt.y += pt.vy * k; pt.vy += 0.12 * k; pt.life -= dt * 1.8; }
+    for (const pt of particles) { pt.x += pt.vx * k; pt.y += pt.vy * k; pt.vy += pt.g * k; pt.life -= dt * 1.8; }
     particles = particles.filter(p => p.life > 0);
 
-    // Unten rausgefallen -> sofort neu starten
     if (ball.y - cameraY > H + 60) {
       saveBest();
       reset();
@@ -183,6 +255,141 @@
     ctx.arcTo(x, y + h, x, y, r);
     ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
+  }
+
+  function starPath(r, inner = 0.45, n = 5) {
+    ctx.beginPath();
+    for (let i = 0; i < n * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * inner;
+      const a = -Math.PI / 2 + i * Math.PI / n;
+      const x = Math.cos(a) * rad, y = Math.sin(a) * rad;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function shapePath(shape, r) {
+    ctx.beginPath();
+    if (shape === 'circle') {
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+    } else if (shape === 'triangle') {
+      const R = r * 1.25;
+      for (let i = 0; i < 3; i++) {
+        const a = -Math.PI / 2 + i * Math.PI * 2 / 3;
+        const x = Math.cos(a) * R, y = Math.sin(a) * R + R * 0.12;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    } else if (shape === 'square') {
+      const s = r * 1.7;
+      ctx.rect(-s / 2, -s / 2, s, s);
+    } else {
+      starPath(r * 1.3, 0.5);
+    }
+  }
+
+  function drawItem(p, it) {
+    const x = p.x + it.ox, y = p.y - 28 + Math.sin(time * 4 + p.x) * 3 - cameraY;
+    ctx.save();
+    ctx.translate(x, y);
+    if (it.type === 'rocket') {
+      ctx.rotate(Math.PI / 4 * 0);
+      ctx.shadowColor = '#ff8a3c'; ctx.shadowBlur = 12;
+      ctx.fillStyle = '#e9eef7';
+      ctx.beginPath(); ctx.moveTo(0, -15); ctx.quadraticCurveTo(9, -4, 7, 10); ctx.lineTo(-7, 10); ctx.quadraticCurveTo(-9, -4, 0, -15); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ff4d5e';
+      ctx.beginPath(); ctx.moveTo(0, -15); ctx.quadraticCurveTo(5, -10, 6, -6); ctx.lineTo(-6, -6); ctx.quadraticCurveTo(-5, -10, 0, -15); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-7, 3); ctx.lineTo(-13, 12); ctx.lineTo(-7, 10); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(7, 3); ctx.lineTo(13, 12); ctx.lineTo(7, 10); ctx.fill();
+      ctx.fillStyle = '#4fb4ff';
+      ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffb347';
+      ctx.beginPath(); ctx.moveTo(-4, 10); ctx.lineTo(0, 17 + Math.random() * 3); ctx.lineTo(4, 10); ctx.fill();
+    } else if (it.type === 'star') {
+      ctx.rotate(Math.sin(time * 3) * 0.2);
+      ctx.shadowColor = '#ffe45e'; ctx.shadowBlur = 16;
+      ctx.fillStyle = '#ffe45e';
+      starPath(16, 0.5); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 1.5; ctx.stroke();
+    } else {
+      ctx.shadowColor = '#c58cff'; ctx.shadowBlur = 14;
+      ctx.fillStyle = '#a45bff';
+      rr(-13, -13, 26, 26, 6); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#e4cbff'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('?', 0, 1);
+    }
+    ctx.restore();
+  }
+
+  function drawBall() {
+    const sx = ball.x, sy = ball.y - cameraY;
+    const glowing = starTime > 0 && (starTime > 1.5 || Math.floor(time * 10) % 2 === 0);
+    const hue = (time * 300) % 360;
+
+    if (rocketTime > 0) {
+      ctx.save();
+      ctx.translate(sx, sy + ball.r * 0.6);
+      const fl = 26 + Math.random() * 14;
+      const g = ctx.createLinearGradient(0, 0, 0, fl + 10);
+      g.addColorStop(0, '#fff6a8'); g.addColorStop(.4, '#ffa629'); g.addColorStop(1, 'rgba(255,60,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(-11, 0); ctx.quadraticCurveTo(0, fl + 14, 11, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    if (glowing) {
+      ctx.save();
+      ctx.translate(sx, sy);
+      const pulse = 1 + Math.sin(time * 12) * 0.12;
+      const g = ctx.createRadialGradient(0, 0, ball.r * 0.6, 0, 0, ball.r * 2.8 * pulse);
+      g.addColorStop(0, `hsla(${hue},100%,70%,.55)`);
+      g.addColorStop(1, `hsla(${hue},100%,60%,0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, 0, ball.r * 2.8 * pulse, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(1 + ball.squash * 0.18, 1 - ball.squash * 0.18);
+
+    ctx.save();
+    if (ball.shape !== 'circle') ctx.rotate(ball.rot);
+    ctx.shadowColor = glowing ? `hsl(${hue},100%,65%)` : '#5ee7ff';
+    ctx.shadowBlur = glowing ? 36 : 22;
+    const bg = ctx.createRadialGradient(-6, -8, 2, 0, 0, ball.r * 1.3);
+    if (glowing) { bg.addColorStop(0, '#ffffff'); bg.addColorStop(.4, '#fff3a0'); bg.addColorStop(1, `hsl(${hue},100%,60%)`); }
+    else { bg.addColorStop(0, '#d8fbff'); bg.addColorStop(.35, '#7be7ff'); bg.addColorStop(1, '#2f7df6'); }
+    ctx.fillStyle = bg;
+    shapePath(ball.shape, ball.r);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2;
+    if (ball.shape !== 'circle') ctx.stroke();
+    ctx.restore();
+
+    const look = Math.max(-1, Math.min(1, ball.vx / MAXV)) * 2;
+    ctx.fillStyle = '#07112e';
+    ctx.beginPath();
+    ctx.ellipse(-6 + look, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(6 + look, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#07112e'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 2, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTimers() {
+    if (starTime > 0) {
+      const w = Math.min(160, W * 0.4), x = (W - w) / 2, y = 48;
+      ctx.fillStyle = 'rgba(255,255,255,.18)'; rr(x, y, w, 8, 4); ctx.fill();
+      ctx.fillStyle = '#ffe45e'; rr(x, y, w * Math.max(0, starTime / STAR_TIME), 8, 4); ctx.fill();
+    }
   }
 
   function render() {
@@ -201,7 +408,7 @@
 
     for (const p of platforms) {
       const y = p.y - cameraY;
-      if (y < -40 || y > H + 40) continue;
+      if (y < -60 || y > H + 60) continue;
       ctx.save();
       ctx.shadowColor = p.color; ctx.shadowBlur = 10;
       ctx.fillStyle = p.color;
@@ -209,39 +416,24 @@
       ctx.shadowBlur = 0;
       if (!p.ground) { ctx.fillStyle = 'rgba(255,255,255,.3)'; rr(p.x + 5, y + 3, p.w - 10, 3, 2); ctx.fill(); }
       ctx.restore();
+      if (p.item && !p.item.taken) drawItem(p, p.item);
     }
 
     for (const p of particles) {
-      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
       ctx.fillStyle = p.color;
       ctx.beginPath(); ctx.arc(p.x, p.y - cameraY, p.r, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
 
-    ctx.save();
-    ctx.translate(ball.x, ball.y - cameraY);
-    ctx.scale(1 + ball.squash * 0.18, 1 - ball.squash * 0.18);
-    ctx.shadowColor = '#5ee7ff'; ctx.shadowBlur = 22;
-    const bg = ctx.createRadialGradient(-6, -8, 2, 0, 0, ball.r);
-    bg.addColorStop(0, '#d8fbff'); bg.addColorStop(.35, '#7be7ff'); bg.addColorStop(1, '#2f7df6');
-    ctx.fillStyle = bg;
-    ctx.beginPath(); ctx.arc(0, 0, ball.r, 0, Math.PI * 2); ctx.fill();
-    ctx.shadowBlur = 0;
-    const look = Math.max(-1, Math.min(1, ball.vx / MAXV)) * 2;
-    ctx.fillStyle = '#07112e';
-    ctx.beginPath();
-    ctx.ellipse(-6 + look, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
-    ctx.ellipse(6 + look, -4, 2.8, 4.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#07112e'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(0, 2, 5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    ctx.restore();
+    drawBall();
+    drawTimers();
   }
 
   function loop(now) {
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
-    if (playing) update(dt);
+    if (playing) update(dt); else time += dt;
     render();
     requestAnimationFrame(loop);
   }
